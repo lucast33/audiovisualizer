@@ -1,0 +1,130 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>SYNESTHESIA — Audio Visualizer</title>
+  <link rel="stylesheet" href="style.css">
+  <link href="https://fonts.googleapis.com/css2?family=Space+Mono:wght@400;700&family=Outfit:wght@300;400;600&display=swap" rel="stylesheet">
+</head>
+<body>
+  <div id="app">
+    <!-- Landing overlay -->
+    <div id="landing" class="overlay">
+      <div class="landing-content">
+        <h1 class="glitch" data-text="SYNESTHESIA">SYNESTHESIA</h1>
+        <p class="subtitle">experimental audio visualizer</p>
+        <div class="source-buttons">
+          <button id="btn-mic" class="source-btn">
+            <span class="icon">&#9834;</span>
+            <span>Microphone</span>
+            <span class="hint">Capture live audio</span>
+          </button>
+          <button id="btn-file" class="source-btn">
+            <span class="icon">&#9836;</span>
+            <span>Audio File</span>
+            <span class="hint">Load MP3, WAV, FLAC</span>
+          </button>
+          <button id="btn-screen" class="source-btn">
+            <span class="icon">&#9835;</span>
+            <span>System Audio</span>
+            <span class="hint">Capture desktop sound</span>
+          </button>
+        </div>
+        <input type="file" id="file-input" accept="audio/*" hidden>
+        <p class="note">System audio capture uses screen/tab sharing — select a tab or window playing audio.</p>
+      </div>
+    </div>
+
+    <!-- Main canvas -->
+    <canvas id="viz-canvas"></canvas>
+
+    <!-- Top bar -->
+    <div id="top-bar" class="ui-bar hidden">
+      <div class="bar-left">
+        <span class="logo-sm">SYN</span>
+        <span id="current-mode-label" class="mode-label">—</span>
+      </div>
+      <div class="bar-center">
+        <span id="track-name" class="track-name">—</span>
+      </div>
+      <div class="bar-right">
+        <button id="btn-fullscreen" class="icon-btn" title="Fullscreen">⛶</button>
+        <button id="btn-settings" class="icon-btn" title="Settings">☰</button>
+        <button id="btn-back" class="icon-btn" title="Back to start">✕</button>
+      </div>
+    </div>
+
+    <!-- Mode selector (bottom) -->
+    <div id="mode-bar" class="ui-bar hidden">
+      <div class="mode-scroll">
+        <button class="mode-btn active" data-mode="sacred-geometry">Sacred Geometry</button>
+        <button class="mode-btn" data-mode="glitch-typography">Glitch Type</button>
+        <button class="mode-btn" data-mode="particle-flow">Particle Flow</button>
+        <button class="mode-btn" data-mode="retro-grid">Retro Grid</button>
+        <button class="mode-btn" data-mode="liquid-mirror">Liquid Mirror</button>
+        <button class="mode-btn" data-mode="kaleidoscope">Kaleidoscope</button>
+        <button class="mode-btn" data-mode="waveform-terrain">Waveform Terrain</button>
+        <button class="mode-btn" data-mode="ascii-dimension">ASCII Dimension</button>
+      </div>
+    </div>
+
+    <!-- Settings panel -->
+    <div id="settings-panel" class="panel hidden">
+      <h3>Settings</h3>
+      <div class="setting-group">
+        <label>Color Palette</label>
+        <div class="palette-row" id="palette-selector">
+          <button class="palette-btn active" data-palette="vapor" style="background: linear-gradient(135deg, #ff71ce, #01cdfe, #05ffa1)"></button>
+          <button class="palette-btn" data-palette="sunset" style="background: linear-gradient(135deg, #ff6b35, #f7c59f, #1a535c)"></button>
+          <button class="palette-btn" data-palette="neon" style="background: linear-gradient(135deg, #39ff14, #ff073a, #0ff)"></button>
+          <button class="palette-btn" data-palette="mono" style="background: linear-gradient(135deg, #fff, #888, #222)"></button>
+          <button class="palette-btn" data-palette="acid" style="background: linear-gradient(135deg, #c6f221, #ff006e, #8338ec)"></button>
+          <button class="palette-btn" data-palette="ocean" style="background: linear-gradient(135deg, #0077b6, #00b4d8, #90e0ef)"></button>
+        </div>
+      </div>
+      <div class="setting-group">
+        <label>Sensitivity <span id="sensitivity-val">1.0</span></label>
+        <input type="range" id="sensitivity" min="0.2" max="3" step="0.1" value="1">
+      </div>
+      <div class="setting-group">
+        <label>Smoothing <span id="smoothing-val">0.8</span></label>
+        <input type="range" id="smoothing" min="0" max="0.99" step="0.01" value="0.8">
+      </div>
+      <div class="setting-group">
+        <label>Speed <span id="speed-val">1.0</span></label>
+        <input type="range" id="speed" min="0.1" max="3" step="0.1" value="1">
+      </div>
+      <div class="setting-group">
+        <label>Bloom / Glow <span id="bloom-val">0.5</span></label>
+        <input type="range" id="bloom" min="0" max="1" step="0.05" value="0.5">
+      </div>
+      <div class="setting-group">
+        <label>Background Opacity <span id="bg-opacity-val">0.15</span></label>
+        <input type="range" id="bg-opacity" min="0" max="1" step="0.01" value="0.15">
+      </div>
+      <div class="setting-group">
+        <label>
+          <input type="checkbox" id="auto-switch" checked> Auto-switch modes on drops
+        </label>
+      </div>
+      <div class="setting-group">
+        <label>FFT Size</label>
+        <select id="fft-size">
+          <option value="256">256 (Fast)</option>
+          <option value="512">512</option>
+          <option value="1024" selected>1024</option>
+          <option value="2048">2048</option>
+          <option value="4096">4096 (Detailed)</option>
+        </select>
+      </div>
+      <div class="setting-group">
+        <button id="btn-screenshot" class="action-btn">Screenshot (S)</button>
+        <button id="btn-record" class="action-btn">Record (R)</button>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>
