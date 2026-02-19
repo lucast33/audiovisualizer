@@ -1,18 +1,20 @@
 /**
  * VISUALIZER MODES — each is a class with init(ctx, canvas) and draw(ctx, canvas, audio, state) methods.
+ * Enhanced to use deep audio analysis: transients, spectral flux, BPM, RMS, intensity, dominant freq.
  */
 import { getColor, lerpPaletteColor, hexToRgba, PALETTES } from './palettes.js';
 
 // ─────────────────────────────────────────────────
 // 1. SACRED GEOMETRY
 //    Rotating mandala of polygons driven by frequency bands.
-//    Bass = outer ring rotation, mids = inner ring scale, highs = line density.
+//    Transients trigger geometric bursts. Spectral flux modulates line opacity.
 // ─────────────────────────────────────────────────
 export class SacredGeometry {
   constructor() {
     this.rotation = 0;
     this.rings = [];
     this.phase = 0;
+    this.burstRings = []; // transient-triggered expanding rings
   }
 
   init() {
@@ -26,15 +28,35 @@ export class SacredGeometry {
         scale: 1,
       });
     }
+    this.burstRings = [];
   }
 
   draw(ctx, canvas, audio, state) {
     const cx = canvas.width / 2;
     const cy = canvas.height / 2;
     const t = state.time;
-    const { bands, bandSmooth, energy, isBeat, beatIntensity } = audio;
+    const { bands, bandSmooth, bandPeak, energy, isBeat, beatIntensity,
+            isTransient, transientIntensity, spectralFlux, intensitySmooth, rmsSmooth } = audio;
 
     this.phase += 0.005 * state.speed;
+
+    // Spawn burst ring on transients
+    if (isTransient && transientIntensity > 0.3) {
+      this.burstRings.push({ radius: 10, maxRadius: 200 + transientIntensity * 300, alpha: 0.8, speed: 4 + transientIntensity * 6 });
+    }
+
+    // Draw & decay burst rings
+    this.burstRings = this.burstRings.filter(br => {
+      br.radius += br.speed * state.speed;
+      br.alpha *= 0.96;
+      if (br.alpha < 0.02) return false;
+      ctx.beginPath();
+      ctx.arc(cx, cy, br.radius, 0, Math.PI * 2);
+      ctx.strokeStyle = getColor(state.palette, 2, br.alpha * 0.5);
+      ctx.lineWidth = 1 + br.alpha * 3;
+      ctx.stroke();
+      return true;
+    });
 
     // Draw connecting lines between ring vertices
     ctx.lineWidth = 1;
@@ -42,8 +64,10 @@ export class SacredGeometry {
     this.rings.forEach((ring, ri) => {
       const bandKeys = ['sub', 'bass', 'lowMid', 'mid', 'highMid', 'high', 'presence'];
       const bandVal = bandSmooth[bandKeys[ri]] || 0;
+      const peakVal = bandPeak[bandKeys[ri]] || 0;
 
-      ring.rotation += ring.rotSpeed * 0.01 * state.speed * (1 + bandVal * 3);
+      // Spectral flux adds extra rotation speed
+      ring.rotation += ring.rotSpeed * 0.01 * state.speed * (1 + bandVal * 3 + spectralFlux * 2);
       ring.scale = 1 + bandVal * 0.6;
 
       const r = ring.radius * ring.scale * (0.5 + energy * 0.8);
@@ -64,10 +88,18 @@ export class SacredGeometry {
       }
       ctx.closePath();
 
-      const alpha = 0.3 + bandVal * 0.7;
-      ctx.strokeStyle = getColor(state.palette, ri, alpha);
+      // Alpha modulated by spectral flux for shimmer
+      const alpha = 0.3 + bandVal * 0.5 + spectralFlux * 0.3;
+      ctx.strokeStyle = getColor(state.palette, ri, Math.min(1, alpha));
       ctx.lineWidth = 1 + bandVal * 2;
       ctx.stroke();
+
+      // Peak indicator — brighter outer glow when band peaks
+      if (peakVal > 0.5) {
+        ctx.strokeStyle = getColor(state.palette, ri, (peakVal - 0.5) * 0.4);
+        ctx.lineWidth = 0.5;
+        ctx.stroke();
+      }
 
       // Inner star connections
       if (sides > 3) {
@@ -83,9 +115,9 @@ export class SacredGeometry {
       }
     });
 
-    // Center point — pulses on beat
-    if (isBeat) {
-      const pulseR = 5 + beatIntensity * 40;
+    // Center point — pulses on beat, flares on transient
+    if (isBeat || isTransient) {
+      const pulseR = 5 + beatIntensity * 40 + transientIntensity * 20;
       const grad = ctx.createRadialGradient(cx, cy, 0, cx, cy, pulseR);
       grad.addColorStop(0, getColor(state.palette, 0, 0.8));
       grad.addColorStop(1, getColor(state.palette, 0, 0));
@@ -95,7 +127,7 @@ export class SacredGeometry {
       ctx.fill();
     }
 
-    // Orbiting dots on each ring
+    // Orbiting dots on each ring — size driven by RMS
     this.rings.forEach((ring, ri) => {
       const bandKeys = ['sub', 'bass', 'lowMid', 'mid', 'highMid', 'high', 'presence'];
       const bandVal = bandSmooth[bandKeys[ri]] || 0;
@@ -105,7 +137,7 @@ export class SacredGeometry {
       const dx = cx + Math.cos(dotAngle) * r;
       const dy = cy + Math.sin(dotAngle) * r;
       ctx.beginPath();
-      ctx.arc(dx, dy, 2 + bandVal * 5, 0, Math.PI * 2);
+      ctx.arc(dx, dy, 2 + bandVal * 5 + rmsSmooth * 3, 0, Math.PI * 2);
       ctx.fillStyle = getColor(state.palette, ri, 0.7 + bandVal * 0.3);
       ctx.fill();
     });
@@ -115,7 +147,8 @@ export class SacredGeometry {
 
 // ─────────────────────────────────────────────────
 // 2. GLITCH TYPOGRAPHY
-//    Floating text/characters that react to audio — scale, offset, color shift.
+//    Floating text/characters that react to audio.
+//    BPM display, transient-triggered glitch bursts, spectral-driven color shifts.
 // ─────────────────────────────────────────────────
 export class GlitchTypography {
   constructor() {
@@ -124,20 +157,47 @@ export class GlitchTypography {
                   'ECHO', 'LOOP', 'RISE', 'FALL', 'PULSE', '∞', '◆', '▲', '●', '■',
                   '808', 'BPM', 'HZ', 'DB', 'FFT', 'LFO', 'VCO'];
     this.lastSpawn = 0;
+    this.glitchBars = []; // horizontal glitch bars on transients
   }
 
   init(ctx, canvas) {
     this.chars = [];
+    this.glitchBars = [];
   }
 
   draw(ctx, canvas, audio, state) {
     const t = state.time;
-    const { bands, bandSmooth, energy, isBeat, beatIntensity } = audio;
+    const { bands, bandSmooth, energy, isBeat, beatIntensity,
+            isTransient, transientIntensity, spectralFlux, bpm, bpmConfidence,
+            rmsSmooth, intensitySmooth, dominantFreq } = audio;
     const w = canvas.width;
     const h = canvas.height;
 
-    // Spawn new text elements
-    if (t - this.lastSpawn > 200 / (1 + energy * 3) && this.chars.length < 40) {
+    // Spawn transient glitch bars
+    if (isTransient && transientIntensity > 0.4) {
+      const count = Math.floor(transientIntensity * 5);
+      for (let i = 0; i < count; i++) {
+        this.glitchBars.push({
+          y: Math.random() * h,
+          height: 2 + Math.random() * 8,
+          offset: (Math.random() - 0.5) * 40,
+          life: 1,
+        });
+      }
+    }
+
+    // Draw glitch bars
+    this.glitchBars = this.glitchBars.filter(bar => {
+      bar.life -= 0.08;
+      if (bar.life <= 0) return false;
+      ctx.fillStyle = getColor(state.palette, 0, bar.life * 0.15);
+      ctx.fillRect(bar.offset, bar.y, w, bar.height);
+      return true;
+    });
+
+    // Spawn new text elements — faster when spectral flux is high
+    const spawnRate = 200 / (1 + energy * 3 + spectralFlux * 5);
+    if (t - this.lastSpawn > spawnRate && this.chars.length < 50) {
       const word = this.words[Math.floor(Math.random() * this.words.length)];
       this.chars.push({
         text: word,
@@ -166,9 +226,10 @@ export class GlitchTypography {
       c.x += c.vx * state.speed;
       c.y += c.vy * state.speed;
 
-      // Glitch on beats
-      if (isBeat) {
-        c.glitchOffset = (Math.random() - 0.5) * 20 * beatIntensity;
+      // Glitch on beats AND transients
+      if (isBeat || isTransient) {
+        const intensity = isBeat ? beatIntensity : transientIntensity;
+        c.glitchOffset = (Math.random() - 0.5) * 20 * intensity;
         c.rotation += (Math.random() - 0.5) * 0.2;
       } else {
         c.glitchOffset *= 0.9;
@@ -182,8 +243,8 @@ export class GlitchTypography {
       ctx.rotate(c.rotation);
       ctx.font = `bold ${fontSize}px "Space Mono", monospace`;
 
-      // RGB split effect
-      const splitAmount = energy * 4 + (isBeat ? beatIntensity * 6 : 0);
+      // RGB split effect — stronger with spectral flux
+      const splitAmount = energy * 4 + (isBeat ? beatIntensity * 6 : 0) + spectralFlux * 8;
       if (splitAmount > 1) {
         ctx.fillStyle = `rgba(255,0,0,${c.life * 0.3})`;
         ctx.fillText(c.text, -splitAmount, 0);
@@ -209,32 +270,48 @@ export class GlitchTypography {
       return true;
     });
 
-    // Big frequency readout
-    const hz = Math.round(audio.spectralCentroid * (audio.ctx?.sampleRate || 44100) / 2);
+    // Dominant frequency readout
+    const hz = Math.round(dominantFreq);
     ctx.font = `300 ${12 + energy * 8}px "Space Mono", monospace`;
     ctx.fillStyle = getColor(state.palette, 0, 0.15 + energy * 0.2);
     ctx.textAlign = 'right';
     ctx.fillText(`${hz} Hz`, w - 30, h - 30);
 
-    // Energy bar across bottom
-    ctx.fillStyle = getColor(state.palette, 1, 0.1);
-    ctx.fillRect(0, h - 3, w * energy, 3);
+    // BPM display
+    if (bpm > 0 && bpmConfidence > 0.3) {
+      ctx.font = `700 ${16 + bpmConfidence * 10}px "Space Mono", monospace`;
+      ctx.fillStyle = getColor(state.palette, 1, 0.15 + bpmConfidence * 0.4);
+      ctx.textAlign = 'left';
+      ctx.fillText(`${bpm} BPM`, 30, h - 30);
+    }
+
+    // Intensity meter — thin line across bottom
+    ctx.fillStyle = getColor(state.palette, 1, 0.1 + intensitySmooth * 0.2);
+    ctx.fillRect(0, h - 3, w * intensitySmooth, 3);
+
+    // RMS bar on left edge
+    const rmsH = rmsSmooth * h * 0.5;
+    ctx.fillStyle = getColor(state.palette, 2, 0.08);
+    ctx.fillRect(0, h - rmsH, 3, rmsH);
   }
 }
 
 
 // ─────────────────────────────────────────────────
 // 3. PARTICLE FLOW
-//    Thousands of particles forming a fluid field driven by audio.
+//    Particles forming a fluid field driven by audio.
+//    Transients create radial shockwaves. Intensity controls field turbulence.
 // ─────────────────────────────────────────────────
 export class ParticleFlow {
   constructor() {
     this.particles = [];
     this.fieldAngle = 0;
+    this.shockwaves = [];
   }
 
   init(ctx, canvas) {
     this.particles = [];
+    this.shockwaves = [];
     const count = Math.min(1500, Math.floor(canvas.width * canvas.height / 800));
     for (let i = 0; i < count; i++) {
       this.particles.push({
@@ -251,17 +328,26 @@ export class ParticleFlow {
   draw(ctx, canvas, audio, state) {
     const w = canvas.width;
     const h = canvas.height;
-    const { bandSmooth, energy, isBeat, beatIntensity } = audio;
+    const { bandSmooth, energy, isBeat, beatIntensity,
+            isTransient, transientIntensity, spectralFlux, intensitySmooth, rmsSmooth } = audio;
     const freq = audio.getFrequencyData();
 
     this.fieldAngle += 0.002 * state.speed;
 
+    // Spawn shockwave on transients
+    if (isTransient && transientIntensity > 0.5) {
+      this.shockwaves.push({ x: w / 2, y: h / 2, radius: 5, speed: 8 + transientIntensity * 10, alpha: 0.6 });
+    }
+
+    // Intensity-modulated field turbulence
+    const turbulence = 0.003 + intensitySmooth * 0.005;
+
     // Flow field based on audio
-    const fieldScale = 0.003;
     const getFieldAngle = (x, y) => {
-      const n1 = Math.sin(x * fieldScale + this.fieldAngle) * Math.cos(y * fieldScale * 0.7);
-      const n2 = Math.cos((x + y) * fieldScale * 0.5 + bandSmooth.mid * 3);
-      return (n1 + n2) * Math.PI + bandSmooth.bass * Math.sin(this.fieldAngle * 2);
+      const n1 = Math.sin(x * turbulence + this.fieldAngle) * Math.cos(y * turbulence * 0.7);
+      const n2 = Math.cos((x + y) * turbulence * 0.5 + bandSmooth.mid * 3);
+      const n3 = spectralFlux > 0.1 ? Math.sin((x - y) * 0.002 + this.fieldAngle * 3) * spectralFlux : 0;
+      return (n1 + n2 + n3) * Math.PI + bandSmooth.bass * Math.sin(this.fieldAngle * 2);
     };
 
     this.particles.forEach(p => {
@@ -271,9 +357,10 @@ export class ParticleFlow {
       p.vx += Math.cos(angle) * speed * 0.3;
       p.vy += Math.sin(angle) * speed * 0.3;
 
-      // Damping
-      p.vx *= 0.95;
-      p.vy *= 0.95;
+      // Damping — less at high intensity for wilder motion
+      const damp = 0.95 - intensitySmooth * 0.03;
+      p.vx *= damp;
+      p.vy *= damp;
 
       // Beat burst
       if (isBeat) {
@@ -284,6 +371,19 @@ export class ParticleFlow {
         p.vy += (dy / dist) * beatIntensity * 3;
       }
 
+      // Shockwave push
+      this.shockwaves.forEach(sw => {
+        const dx = p.x - sw.x;
+        const dy = p.y - sw.y;
+        const dist = Math.sqrt(dx * dx + dy * dy);
+        const ringDist = Math.abs(dist - sw.radius);
+        if (ringDist < 30) {
+          const force = (1 - ringDist / 30) * sw.alpha * 3;
+          p.vx += (dx / (dist + 1)) * force;
+          p.vy += (dy / (dist + 1)) * force;
+        }
+      });
+
       p.x += p.vx;
       p.y += p.vy;
 
@@ -293,16 +393,29 @@ export class ParticleFlow {
       if (p.y < 0) p.y = h;
       if (p.y > h) p.y = 0;
 
-      // Draw
+      // Draw — RMS affects brightness
       const freqIdx = Math.floor((p.x / w) * freq.length);
       const freqVal = freq[freqIdx] || 0;
-      const alpha = 0.2 + freqVal * 0.6 + energy * 0.2;
+      const alpha = 0.2 + freqVal * 0.6 + rmsSmooth * 0.3;
       const size = p.size * (1 + freqVal * 2);
 
       ctx.beginPath();
       ctx.arc(p.x, p.y, size, 0, Math.PI * 2);
       ctx.fillStyle = lerpPaletteColor(state.palette, p.x / w, alpha);
       ctx.fill();
+    });
+
+    // Update & draw shockwaves
+    this.shockwaves = this.shockwaves.filter(sw => {
+      sw.radius += sw.speed * state.speed;
+      sw.alpha *= 0.97;
+      if (sw.alpha < 0.02) return false;
+      ctx.beginPath();
+      ctx.arc(sw.x, sw.y, sw.radius, 0, Math.PI * 2);
+      ctx.strokeStyle = getColor(state.palette, 0, sw.alpha * 0.4);
+      ctx.lineWidth = 2;
+      ctx.stroke();
+      return true;
     });
 
     // Draw connecting lines between nearby particles (sparse)
@@ -334,11 +447,13 @@ export class ParticleFlow {
 // ─────────────────────────────────────────────────
 // 4. RETRO GRID
 //    80s-style perspective grid with mountains/terrain driven by waveform.
+//    BPM pulses the sun. Intensity drives star brightness. Transients flash horizon.
 // ─────────────────────────────────────────────────
 export class RetroGrid {
   constructor() {
     this.scrollOffset = 0;
     this.sunPulse = 0;
+    this.horizonFlash = 0;
   }
 
   init() {}
@@ -346,7 +461,8 @@ export class RetroGrid {
   draw(ctx, canvas, audio, state) {
     const w = canvas.width;
     const h = canvas.height;
-    const { bandSmooth, energy, isBeat, beatIntensity } = audio;
+    const { bandSmooth, energy, isBeat, beatIntensity,
+            isTransient, transientIntensity, intensitySmooth, rmsSmooth, bpm, bpmConfidence } = audio;
     const wave = audio.getWaveformData();
     const freq = audio.getFrequencyData();
 
@@ -354,9 +470,12 @@ export class RetroGrid {
     if (isBeat) this.sunPulse = beatIntensity;
     else this.sunPulse *= 0.95;
 
-    // Sun
+    if (isTransient) this.horizonFlash = transientIntensity;
+    else this.horizonFlash *= 0.9;
+
+    // Sun — breathes with intensity
     const sunY = h * 0.32;
-    const sunR = 80 + this.sunPulse * 30 + energy * 20;
+    const sunR = 80 + this.sunPulse * 30 + energy * 20 + intensitySmooth * 15;
     const sunGrad = ctx.createRadialGradient(w / 2, sunY, sunR * 0.1, w / 2, sunY, sunR);
     sunGrad.addColorStop(0, getColor(state.palette, 0, 0.9));
     sunGrad.addColorStop(0.5, getColor(state.palette, 1, 0.4));
@@ -380,10 +499,10 @@ export class RetroGrid {
     }
     ctx.restore();
 
-    // Horizon line
+    // Horizon line — flashes on transients
     const horizonY = h * 0.55;
-    ctx.strokeStyle = getColor(state.palette, 0, 0.4);
-    ctx.lineWidth = 1;
+    ctx.strokeStyle = getColor(state.palette, 0, 0.4 + this.horizonFlash * 0.5);
+    ctx.lineWidth = 1 + this.horizonFlash * 3;
     ctx.beginPath();
     ctx.moveTo(0, horizonY);
     ctx.lineTo(w, horizonY);
@@ -407,7 +526,7 @@ export class RetroGrid {
     const hLines = 20;
     for (let i = 0; i < hLines; i++) {
       const t = i / hLines;
-      const y = horizonY + (h - horizonY) * (t * t); // perspective
+      const y = horizonY + (h - horizonY) * (t * t);
       const offset = (this.scrollOffset * (t * t * 10)) % ((h - horizonY) / hLines * 2);
       const yOff = y + offset;
       if (yOff > horizonY && yOff < h) {
@@ -427,7 +546,7 @@ export class RetroGrid {
       ctx.moveTo(0, horizonY);
       const step = w / wave.length;
       for (let i = 0; i < wave.length; i++) {
-        const amplitude = 30 + energy * 60;
+        const amplitude = 30 + energy * 60 + rmsSmooth * 30;
         const y = horizonY - Math.abs(wave[i]) * amplitude;
         ctx.lineTo(i * step, y);
       }
@@ -445,25 +564,33 @@ export class RetroGrid {
       ctx.beginPath();
       ctx.moveTo(0, horizonY);
       for (let i = 0; i < wave.length; i++) {
-        const amplitude = 30 + energy * 60;
+        const amplitude = 30 + energy * 60 + rmsSmooth * 30;
         const y = horizonY - Math.abs(wave[i]) * amplitude;
         ctx.lineTo(i * step, y);
       }
       ctx.stroke();
     }
 
-    // Stars above horizon
+    // Stars above horizon — intensity drives brightness
     const starCount = 30;
     for (let i = 0; i < starCount; i++) {
       const sx = ((i * 7919 + 31) % w);
       const sy = ((i * 6271 + 17) % (horizonY - 20)) + 10;
-      const flicker = Math.sin(state.time * 0.003 + i) * 0.3 + 0.5;
+      const flicker = Math.sin(state.time * 0.003 + i) * 0.3 + 0.5 + intensitySmooth * 0.3;
       const freqIdx = i % freq.length;
       const sz = 1 + (freq[freqIdx] || 0) * 3;
       ctx.beginPath();
       ctx.arc(sx, sy, sz, 0, Math.PI * 2);
       ctx.fillStyle = getColor(state.palette, i % 5, flicker);
       ctx.fill();
+    }
+
+    // BPM overlay top-right
+    if (bpm > 0 && bpmConfidence > 0.3) {
+      ctx.font = `700 12px "Space Mono", monospace`;
+      ctx.fillStyle = getColor(state.palette, 0, 0.2 + bpmConfidence * 0.3);
+      ctx.textAlign = 'right';
+      ctx.fillText(`${bpm} BPM`, w - 20, 30);
     }
   }
 }
@@ -472,15 +599,18 @@ export class RetroGrid {
 // ─────────────────────────────────────────────────
 // 5. LIQUID MIRROR
 //    Symmetric, mirrored blob shapes with refraction-like effects.
+//    Spectral spread modulates blob complexity. Transients ripple layers.
 // ─────────────────────────────────────────────────
 export class LiquidMirror {
   constructor() {
     this.phase = 0;
     this.layers = [];
+    this.ripples = [];
   }
 
   init() {
     this.layers = [];
+    this.ripples = [];
     for (let i = 0; i < 5; i++) {
       this.layers.push({
         points: 6 + i * 2,
@@ -494,15 +624,23 @@ export class LiquidMirror {
   draw(ctx, canvas, audio, state) {
     const cx = canvas.width / 2;
     const cy = canvas.height / 2;
-    const { bandSmooth, energy, isBeat, beatIntensity } = audio;
+    const { bandSmooth, energy, isBeat, beatIntensity,
+            isTransient, transientIntensity, spectralSpread, spectralFlux, intensitySmooth } = audio;
     const freq = audio.getFrequencyData();
 
     this.phase += 0.008 * state.speed;
+
+    // Spawn ripples on transients
+    if (isTransient && transientIntensity > 0.3) {
+      this.ripples.push({ radius: 5, alpha: 0.6, speed: 3 + transientIntensity * 5 });
+    }
 
     // Draw mirrored blobs
     this.layers.forEach((layer, li) => {
       const bandKeys = ['bass', 'lowMid', 'mid', 'highMid', 'high'];
       const bandVal = bandSmooth[bandKeys[li % bandKeys.length]] || 0;
+      // Spectral spread adds more vertex wobble (complexity)
+      const complexity = 1 + spectralSpread * 3;
       const points = layer.points;
       const angleStep = (Math.PI * 2) / points;
 
@@ -513,7 +651,7 @@ export class LiquidMirror {
         const freqIdx = Math.floor((i / points) * freq.length * 0.5);
         const freqVal = freq[freqIdx] || 0;
         const r = layer.baseRadius * (0.6 + energy * 0.8) +
-                  Math.sin(angle * 3 + this.phase + layer.phaseOffset) * 20 * (1 + bandVal) +
+                  Math.sin(angle * 3 * complexity + this.phase + layer.phaseOffset) * 20 * (1 + bandVal) +
                   freqVal * 50;
         vertices.push({
           x: cx + Math.cos(angle) * r,
@@ -543,11 +681,11 @@ export class LiquidMirror {
         ctx.closePath();
       };
 
-      const alpha = 0.1 + bandVal * 0.3;
+      const alpha = 0.1 + bandVal * 0.3 + spectralFlux * 0.2;
 
       // Main blob
       drawBlob();
-      ctx.strokeStyle = getColor(state.palette, li, alpha + 0.2);
+      ctx.strokeStyle = getColor(state.palette, li, Math.min(1, alpha + 0.2));
       ctx.lineWidth = 1 + bandVal * 2;
       ctx.stroke();
 
@@ -568,6 +706,19 @@ export class LiquidMirror {
       }
     });
 
+    // Draw & decay ripples
+    this.ripples = this.ripples.filter(rp => {
+      rp.radius += rp.speed * state.speed;
+      rp.alpha *= 0.96;
+      if (rp.alpha < 0.02) return false;
+      ctx.beginPath();
+      ctx.arc(cx, cy, rp.radius, 0, Math.PI * 2);
+      ctx.strokeStyle = getColor(state.palette, 2, rp.alpha * 0.3);
+      ctx.lineWidth = 1;
+      ctx.stroke();
+      return true;
+    });
+
     // Beat flash ring
     if (isBeat) {
       ctx.beginPath();
@@ -576,42 +727,49 @@ export class LiquidMirror {
       ctx.lineWidth = 2;
       ctx.stroke();
     }
+
+    // Intensity glow at center
+    if (intensitySmooth > 0.2) {
+      const glowR = 30 + intensitySmooth * 80;
+      const grad = ctx.createRadialGradient(cx, cy, 0, cx, cy, glowR);
+      grad.addColorStop(0, getColor(state.palette, 0, intensitySmooth * 0.15));
+      grad.addColorStop(1, getColor(state.palette, 0, 0));
+      ctx.beginPath();
+      ctx.arc(cx, cy, glowR, 0, Math.PI * 2);
+      ctx.fillStyle = grad;
+      ctx.fill();
+    }
   }
 }
 
 
 // ─────────────────────────────────────────────────
 // 6. KALEIDOSCOPE
-//    Real-time kaleidoscope of mirrored frequency segments with symmetry.
+//    Real-time kaleidoscope of mirrored frequency segments.
+//    Transients create flash bursts. Spectral flux warps segment shapes.
 // ─────────────────────────────────────────────────
 export class Kaleidoscope {
   constructor() {
     this.segments = 8;
     this.rotation = 0;
-    this.trailCanvas = null;
-    this.trailCtx = null;
+    this.flashAlpha = 0;
   }
 
-  init(ctx, canvas) {
-    this.trailCanvas = document.createElement('canvas');
-    this.trailCanvas.width = canvas.width;
-    this.trailCanvas.height = canvas.height;
-    this.trailCtx = this.trailCanvas.getContext('2d');
-  }
+  init(ctx, canvas) {}
 
   draw(ctx, canvas, audio, state) {
     const cx = canvas.width / 2;
     const cy = canvas.height / 2;
-    const { bandSmooth, energy, isBeat, beatIntensity } = audio;
+    const { bandSmooth, energy, isBeat, beatIntensity,
+            isTransient, transientIntensity, spectralFlux, intensitySmooth } = audio;
     const freq = audio.getFrequencyData();
 
-    // Resize trail canvas if needed
-    if (this.trailCanvas.width !== canvas.width || this.trailCanvas.height !== canvas.height) {
-      this.trailCanvas.width = canvas.width;
-      this.trailCanvas.height = canvas.height;
-    }
-
     this.rotation += 0.003 * state.speed * (1 + bandSmooth.bass * 2);
+
+    // Transient flash
+    if (isTransient) this.flashAlpha = transientIntensity * 0.3;
+    else this.flashAlpha *= 0.9;
+
     const segments = this.segments;
     const segAngle = (Math.PI * 2) / segments;
 
@@ -620,7 +778,7 @@ export class Kaleidoscope {
       ctx.save();
       ctx.translate(cx, cy);
       ctx.rotate(this.rotation + s * segAngle);
-      if (s % 2 === 1) ctx.scale(1, -1); // mirror alternating segments
+      if (s % 2 === 1) ctx.scale(1, -1);
 
       // Draw frequency-driven shapes in this segment
       const maxR = Math.min(cx, cy) * 0.9;
@@ -630,17 +788,18 @@ export class Kaleidoscope {
         const t = i / barCount;
         const r = 20 + t * maxR;
         const val = freq[Math.floor(t * freq.length)] || 0;
+        // Spectral flux warps position
+        const fluxWarp = spectralFlux * Math.sin(t * Math.PI * 4 + state.time * 0.003) * 10;
         const angle = (t * segAngle * 0.8) - segAngle * 0.4;
         const len = val * 80 + 2;
 
-        const x = Math.cos(angle) * r;
-        const y = Math.sin(angle) * r;
+        const x = Math.cos(angle) * (r + fluxWarp);
+        const y = Math.sin(angle) * (r + fluxWarp);
 
         // Draw as small shapes instead of bars
         const size = 1 + val * 6;
         ctx.fillStyle = lerpPaletteColor(state.palette, t, 0.3 + val * 0.7);
 
-        // Alternate between circles, diamonds, and lines
         if (i % 3 === 0) {
           ctx.beginPath();
           ctx.arc(x, y, size, 0, Math.PI * 2);
@@ -664,8 +823,8 @@ export class Kaleidoscope {
       ctx.restore();
     }
 
-    // Center ornament
-    const centerR = 15 + energy * 25;
+    // Center ornament — intensity-reactive
+    const centerR = 15 + energy * 25 + intensitySmooth * 10;
     for (let ring = 3; ring >= 0; ring--) {
       const r = centerR * (ring / 3) + 5;
       ctx.beginPath();
@@ -676,6 +835,12 @@ export class Kaleidoscope {
       ctx.lineWidth = 0.5;
       ctx.stroke();
     }
+
+    // Flash overlay on transients
+    if (this.flashAlpha > 0.01) {
+      ctx.fillStyle = getColor(state.palette, 0, this.flashAlpha);
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+    }
   }
 }
 
@@ -683,26 +848,32 @@ export class Kaleidoscope {
 // ─────────────────────────────────────────────────
 // 7. WAVEFORM TERRAIN
 //    3D-ish terrain made of stacked waveforms scrolling toward camera.
+//    RMS controls amplitude. Spectral flux adds color variation. Transients flash front row.
 // ─────────────────────────────────────────────────
 export class WaveformTerrain {
   constructor() {
     this.rows = [];
     this.maxRows = 60;
+    this.frontFlash = 0;
   }
 
   init() {
     this.rows = [];
+    this.frontFlash = 0;
   }
 
   draw(ctx, canvas, audio, state) {
     const w = canvas.width;
     const h = canvas.height;
-    const { bandSmooth, energy } = audio;
+    const { bandSmooth, energy, rmsSmooth, spectralFlux,
+            isTransient, transientIntensity, intensitySmooth } = audio;
     const wave = audio.getWaveformData();
+
+    if (isTransient) this.frontFlash = transientIntensity;
+    else this.frontFlash *= 0.9;
 
     // Push new row
     if (wave.length > 0) {
-      // Downsample waveform
       const rowLen = 128;
       const row = new Float32Array(rowLen);
       const step = wave.length / rowLen;
@@ -721,11 +892,12 @@ export class WaveformTerrain {
     for (let r = this.rows.length - 1; r >= 0; r--) {
       const row = this.rows[r];
       const y = startY + r * rowSpacing;
-      const perspective = r / this.maxRows; // 0 = front, 1 = back
+      const perspective = r / this.maxRows;
       const spread = 0.3 + (1 - perspective) * 0.7;
       const xStart = w * (0.5 - spread / 2);
       const xEnd = w * (0.5 + spread / 2);
-      const amplitude = (20 + energy * 80) * (1 - perspective * 0.7);
+      // RMS drives amplitude for punchier response
+      const amplitude = (20 + energy * 60 + rmsSmooth * 40) * (1 - perspective * 0.7);
 
       ctx.beginPath();
       ctx.moveTo(xStart, y);
@@ -743,21 +915,22 @@ export class WaveformTerrain {
 
       // Fill with depth-based color
       const depth = 1 - perspective;
-      const fillAlpha = 0.02 + depth * 0.06;
       ctx.fillStyle = PALETTES[state.palette]?.bg || '#0a0a1a';
       ctx.fill();
 
+      // Spectral flux shifts hue position for color variation
+      const hueShift = spectralFlux * 0.3;
       const strokeAlpha = 0.05 + depth * 0.5;
-      ctx.strokeStyle = lerpPaletteColor(state.palette, perspective, strokeAlpha);
+      ctx.strokeStyle = lerpPaletteColor(state.palette, (perspective + hueShift) % 1, strokeAlpha);
       ctx.lineWidth = 0.5 + depth * 1.5;
       ctx.stroke();
     }
 
-    // Front waveform highlight
+    // Front waveform highlight — flashes on transients
     if (this.rows.length > 0) {
       const row = this.rows[0];
       const y = startY;
-      const amplitude = 20 + energy * 80;
+      const amplitude = 20 + energy * 80 + rmsSmooth * 40;
 
       ctx.beginPath();
       for (let i = 0; i < row.length; i++) {
@@ -767,15 +940,25 @@ export class WaveformTerrain {
         if (i === 0) ctx.moveTo(x, y - val);
         else ctx.lineTo(x, y - val);
       }
-      ctx.strokeStyle = getColor(state.palette, 0, 0.8);
-      ctx.lineWidth = 2;
+      const alpha = 0.8 + this.frontFlash * 0.2;
+      ctx.strokeStyle = getColor(state.palette, 0, Math.min(1, alpha));
+      ctx.lineWidth = 2 + this.frontFlash * 2;
       ctx.stroke();
 
       // Glow
       ctx.shadowColor = getColor(state.palette, 0, 0.5);
-      ctx.shadowBlur = 10 * state.bloom;
+      ctx.shadowBlur = 10 * state.bloom + this.frontFlash * 8;
       ctx.stroke();
       ctx.shadowBlur = 0;
+    }
+
+    // Intensity indicator — subtle gradient at top
+    if (intensitySmooth > 0.3) {
+      const grad = ctx.createLinearGradient(0, 0, 0, h * 0.15);
+      grad.addColorStop(0, getColor(state.palette, 0, (intensitySmooth - 0.3) * 0.15));
+      grad.addColorStop(1, 'transparent');
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, w, h * 0.15);
     }
   }
 }
@@ -783,28 +966,36 @@ export class WaveformTerrain {
 
 // ─────────────────────────────────────────────────
 // 8. ASCII DIMENSION
-//    The entire scene rendered as a grid of ASCII characters
-//    chosen by brightness/frequency. A retro terminal aesthetic.
+//    Scene rendered as ASCII characters driven by audio.
+//    Transients cause full-screen character scramble. BPM/RMS shown as data overlays.
 // ─────────────────────────────────────────────────
 export class ASCIIDimension {
   constructor() {
     this.chars = ' .:-=+*#%@'.split('');
     this.grid = [];
     this.phase = 0;
+    this.scrambleIntensity = 0;
   }
 
   init() {
     this.grid = [];
+    this.scrambleIntensity = 0;
   }
 
   draw(ctx, canvas, audio, state) {
     const w = canvas.width;
     const h = canvas.height;
-    const { bandSmooth, energy, isBeat, beatIntensity } = audio;
+    const { bandSmooth, energy, isBeat, beatIntensity,
+            isTransient, transientIntensity, spectralFlux, spectralSpread,
+            rmsSmooth, bpm, bpmConfidence, intensitySmooth, dominantFreq } = audio;
     const freq = audio.getFrequencyData();
     const wave = audio.getWaveformData();
 
     this.phase += 0.01 * state.speed;
+
+    // Transient scramble
+    if (isTransient) this.scrambleIntensity = transientIntensity;
+    else this.scrambleIntensity *= 0.92;
 
     const cellSize = 14;
     const cols = Math.floor(w / cellSize);
@@ -819,33 +1010,30 @@ export class ASCIIDimension {
         const x = col * cellSize + cellSize / 2;
         const y = row * cellSize + cellSize / 2;
 
-        // Normalized positions
         const nx = col / cols;
         const ny = row / rows;
 
-        // Distance from center
         const dx = nx - 0.5;
         const dy = ny - 0.5;
         const dist = Math.sqrt(dx * dx + dy * dy);
         const angle = Math.atan2(dy, dx);
 
-        // Audio-driven value
         const freqIdx = Math.floor(nx * freq.length);
         const freqVal = freq[freqIdx] || 0;
         const waveIdx = Math.floor(nx * wave.length);
         const waveVal = wave.length > 0 ? Math.abs(wave[waveIdx]) : 0;
 
-        // Combine patterns
+        // Combine patterns — spectral spread adds more pattern variety
         const ring = Math.sin(dist * 15 - this.phase * 3 + bandSmooth.bass * 5) * 0.5 + 0.5;
-        const spiral = Math.sin(angle * 4 + dist * 10 - this.phase * 2) * 0.5 + 0.5;
+        const spiral = Math.sin(angle * (4 + spectralSpread * 8) + dist * 10 - this.phase * 2) * 0.5 + 0.5;
         const column = freqVal;
         const rowWave = Math.abs(Math.sin(ny * Math.PI * 3 + this.phase + bandSmooth.mid * 3));
 
-        // Mix patterns based on frequency bands
         let val = ring * bandSmooth.bass * 1.5 +
                   spiral * bandSmooth.mid * 1.2 +
                   column * 0.5 +
-                  rowWave * bandSmooth.high * 0.8;
+                  rowWave * bandSmooth.high * 0.8 +
+                  spectralFlux * 0.3; // spectral flux adds global brightness
 
         val = Math.min(1, val * (0.5 + energy));
 
@@ -854,13 +1042,17 @@ export class ASCIIDimension {
           val = 1;
         }
 
+        // Transient scramble — randomly boost chars
+        if (this.scrambleIntensity > 0.1 && Math.random() < this.scrambleIntensity * 0.15) {
+          val = Math.random();
+        }
+
         // Pick character
         const charIdx = Math.min(this.chars.length - 1, Math.floor(val * this.chars.length));
         const char = this.chars[charIdx];
 
         if (char === ' ') continue;
 
-        // Color based on position and audio
         ctx.fillStyle = lerpPaletteColor(state.palette, (nx + dist + this.phase * 0.1) % 1, 0.3 + val * 0.7);
         ctx.fillText(char, x, y);
       }
@@ -870,6 +1062,29 @@ export class ASCIIDimension {
     const scanY = ((state.time * 0.1 * state.speed) % h);
     ctx.fillStyle = getColor(state.palette, 0, 0.05);
     ctx.fillRect(0, scanY - 1, w, 2);
+
+    // Data overlays — terminal aesthetic
+    ctx.font = `10px "Space Mono", monospace`;
+    ctx.textAlign = 'left';
+    ctx.fillStyle = getColor(state.palette, 0, 0.2 + rmsSmooth * 0.2);
+
+    // RMS meter as ASCII bar
+    const rmsBarLen = Math.floor(rmsSmooth * 20);
+    const rmsBar = '[' + '█'.repeat(rmsBarLen) + '░'.repeat(20 - rmsBarLen) + ']';
+    ctx.fillText(`RMS ${rmsBar} ${(rmsSmooth * 100).toFixed(0)}%`, 10, 20);
+
+    // BPM
+    if (bpm > 0 && bpmConfidence > 0.3) {
+      ctx.fillText(`BPM: ${bpm} (${(bpmConfidence * 100).toFixed(0)}%)`, 10, 36);
+    }
+
+    // Dominant frequency
+    ctx.fillText(`FREQ: ${Math.round(dominantFreq)} Hz`, 10, 52);
+
+    // Intensity
+    const intBarLen = Math.floor(intensitySmooth * 20);
+    const intBar = '[' + '█'.repeat(intBarLen) + '░'.repeat(20 - intBarLen) + ']';
+    ctx.fillText(`INT  ${intBar}`, 10, 68);
   }
 }
 
